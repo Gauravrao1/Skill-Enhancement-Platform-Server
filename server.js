@@ -22,8 +22,8 @@ const app = express();
 // Configuration
 const CONFIG = {
   PORT: process.env.PORT || 5000,
-  MONGODB_URI: process.env.MONGODB_URI || 'mongodb://localhost:27017/skill-enhancement',
   NODE_ENV: process.env.NODE_ENV || 'development',
+  MONGODB_URI: process.env.MONGODB_URI || 'mongodb://localhost:27017/skill-enhancement',
   ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS?.split(',') || ['http://localhost:3000'],
   RATE_LIMIT_WINDOW: 15 * 60 * 1000, // 15 minutes
   RATE_LIMIT_MAX: 100, // requests per window
@@ -97,20 +97,40 @@ app.use((req, res, next) => {
 // Database Connection
 // ============================================================================
 
+let databaseConnectionPromise;
+
 const connectDatabase = async () => {
   if (mongoose.connection.readyState === 1) {
     return mongoose.connection;
   }
 
-  try {
-    await mongoose.connect(CONFIG.MONGODB_URI, {
-      useNewUrlParser: true,
-      useUnifiedTopology: true,
-    });
+  if (CONFIG.NODE_ENV === 'production' &&
+      (!process.env.MONGODB_URI || CONFIG.MONGODB_URI.includes('localhost'))) {
+    throw new Error('MONGODB_URI must be set to a MongoDB Atlas mongodb+srv:// connection in production');
+  }
+
+  if (databaseConnectionPromise) {
+    return databaseConnectionPromise;
+  }
+
+  databaseConnectionPromise = mongoose.connect(CONFIG.MONGODB_URI, {
+    serverSelectionTimeoutMS: 10000,
+    connectTimeoutMS: 10000,
+    maxPoolSize: 10,
+    tls: CONFIG.MONGODB_URI.startsWith('mongodb+srv://'),
+  }).then(() => {
     console.log('✅ MongoDB connected successfully');
     console.log(`📊 Database: ${mongoose.connection.name}`);
-  } catch (error) {
+    return mongoose.connection;
+  }).catch((error) => {
+    databaseConnectionPromise = undefined;
     console.error('❌ MongoDB connection error:', error.message);
+    throw error;
+  });
+
+  try {
+    return await databaseConnectionPromise;
+  } catch (error) {
     throw error;
   }
 };

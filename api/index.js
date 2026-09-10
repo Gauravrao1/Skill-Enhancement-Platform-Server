@@ -1,6 +1,13 @@
 const { app, connectDatabase } = require('../server');
 
 module.exports = async (req, res) => {
+  const requestPath = (req.url || '').split('?')[0];
+  const publicPaths = ['/', '/favicon.ico', '/favicon.png', '/api/health'];
+
+  if (publicPaths.includes(requestPath)) {
+    return app(req, res);
+  }
+
   try {
     await connectDatabase();
     return app(req, res);
