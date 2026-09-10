@@ -4,7 +4,7 @@ module.exports = async (req, res) => {
   const requestPath = (req.url || '').split('?')[0];
   const publicPaths = ['/', '/favicon.ico', '/favicon.png', '/api/health'];
 
-  if (publicPaths.includes(requestPath)) {
+  if (req.method === 'OPTIONS' || publicPaths.includes(requestPath)) {
     return app(req, res);
   }
 
