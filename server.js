@@ -147,6 +147,15 @@ app.get('/api/health', (req, res) => {
 });
 
 // API info endpoint
+app.get('/', (req, res) => {
+  res.json({
+    name: 'Skill Enhancement Platform API',
+    status: 'active',
+    api: '/api',
+    health: '/api/health',
+  });
+});
+
 app.get('/api', (req, res) => {
   res.json({
     name: 'Skill Enhancement Platform API',
