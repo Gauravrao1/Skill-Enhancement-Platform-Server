@@ -1158,8 +1158,9 @@ const RESOURCES_DATA = {
 async function connectDatabase() {
   try {
     await mongoose.connect(CONFIG.MONGODB_URI, {
-      useNewUrlParser: true,
-      useUnifiedTopology: true,
+      serverSelectionTimeoutMS: 10000,
+      connectTimeoutMS: 10000,
+      tls: CONFIG.MONGODB_URI.startsWith('mongodb+srv://')
     });
     console.log('✅ Connected to MongoDB');
     return true;
@@ -1215,10 +1216,15 @@ async function seedSkills() {
     
     // Use upsert to update existing or create new skills
     for (const skillData of skillsData) {
+      const slug = skillData.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '');
       const skill = await Skill.findOneAndUpdate(
         { name: skillData.name },
         { 
           ...skillData,
+          slug,
           isActive: true,
           deletedAt: null // Ensure not soft-deleted
         },
