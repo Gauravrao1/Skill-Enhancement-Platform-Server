@@ -18,7 +18,7 @@ const userSchema = new mongoose.Schema({
     trim: true,
     validate: {
       validator: function(v) {
-        return /^[\w-]+(\.[\w-]+)*@([\w-]+\.)+[a-zA-Z]{2,7}$/.test(v);
+        return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
       },
       message: 'Please enter a valid email address'
     },
@@ -307,9 +307,11 @@ const userSchema = new mongoose.Schema({
     virtuals: true,
     transform: function(doc, ret) {
       delete ret.password;
-      delete ret.security.passwordResetToken;
-      delete ret.security.emailVerificationToken;
-      delete ret.security.twoFactorSecret;
+      if (ret.security) {
+        delete ret.security.passwordResetToken;
+        delete ret.security.emailVerificationToken;
+        delete ret.security.twoFactorSecret;
+      }
       return ret;
     }
   },

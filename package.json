@@ -3,10 +3,14 @@
   "version": "1.0.0",
   "description": "Backend API for Skill Enhancement Platform",
   "main": "server.js",
+  "engines": {
+    "node": ">=18.x"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
-    "seed": "node scripts/seedData.js"
+    "seed": "node scripts/seedData.js",
+    "vercel-build": "echo 'Build complete'"
   },
   "keywords": [
     "learning",

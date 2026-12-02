@@ -16,42 +16,83 @@ const resourceRoutes = require('./routes/resources');
 const bookmarkRoutes = require('./routes/bookmarks');
 const adminRoutes = require('./routes/admin');
 
-// Initialize Express app
-const app = express();
-
 // Configuration
+const normalizeOrigin = (origin = '') => origin.trim().replace(/\/+$/, '').toLowerCase();
+
+const parseAllowedOrigins = (value) => {
+  if (!value) return [];
+  return value.split(',').map(normalizeOrigin).filter(Boolean);
+};
+
 const CONFIG = {
   PORT: process.env.PORT || 5000,
-  NODE_ENV: process.env.NODE_ENV || 'development',
+  NODE_ENV: process.env.NODE_ENV || (process.env.VERCEL ? 'production' : 'development'),
   MONGODB_URI: process.env.MONGODB_URI || 'mongodb://localhost:27017/skill-enhancement',
-  ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS
-    ? process.env.ALLOWED_ORIGINS.split(',').map(origin => origin.trim()).filter(Boolean)
-    : ['http://localhost:3000'],
+  ALLOWED_ORIGINS: parseAllowedOrigins(process.env.ALLOWED_ORIGINS),
   RATE_LIMIT_WINDOW: 15 * 60 * 1000, // 15 minutes
   RATE_LIMIT_MAX: 100, // requests per window
 };
+
+const isOriginAllowed = (origin, configuredOrigins) => {
+  if (!origin) return true;
+  if (CONFIG.NODE_ENV === 'development') return true;
+
+  const normalized = normalizeOrigin(origin);
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)) {
+    return true;
+  }
+
+  // Allow project Vercel deployments and previews automatically
+  if (/^https:\/\/skill-enhancement-platform[\w-]*\.vercel\.app$/i.test(normalized)) {
+    return true;
+  }
+
+  // If ALLOWED_ORIGINS is not configured, reflect origin instead of blocking deployed frontends
+  if (configuredOrigins.length === 0 || configuredOrigins.includes('*')) {
+    return true;
+  }
+
+  return configuredOrigins.some((allowed) => {
+    if (allowed === normalized) return true;
+    if (allowed.includes('*')) {
+      const escaped = allowed.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+      return new RegExp(`^${escaped}$`, 'i').test(normalized);
+    }
+    return false;
+  });
+};
+
+// Initialize Express app
+const app = express();
+app.set('trust proxy', 1);
 
 // ============================================================================
 // Security Middleware
 // ============================================================================
 
 // Helmet for security headers
-app.use(helmet());
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
+  crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+  contentSecurityPolicy: false,
+}));
 
 // CORS configuration
 const corsOptions = {
   origin: (origin, callback) => {
-    // Allow requests with no origin (mobile apps, Postman, etc.)
-    if (!origin || CONFIG.ALLOWED_ORIGINS.includes(origin) || CONFIG.NODE_ENV === 'development') {
+    if (isOriginAllowed(origin, CONFIG.ALLOWED_ORIGINS)) {
       callback(null, true);
     } else {
-      callback(new Error('Not allowed by CORS'));
+      callback(null, false);
     }
   },
   credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
   optionsSuccessStatus: 200,
 };
 app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 
 // Rate limiting
 const limiter = rateLimit({
@@ -106,9 +147,10 @@ const connectDatabase = async () => {
     return mongoose.connection;
   }
 
-  if (CONFIG.NODE_ENV === 'production' &&
+  const isRemoteDeployment = CONFIG.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+  if (isRemoteDeployment &&
       (!process.env.MONGODB_URI || CONFIG.MONGODB_URI.includes('localhost'))) {
-    throw new Error('MONGODB_URI must be set to a MongoDB Atlas mongodb+srv:// connection in production');
+    throw new Error('MONGODB_URI must be set to a remote MongoDB Atlas connection in production');
   }
 
   if (databaseConnectionPromise) {
@@ -139,10 +181,12 @@ const connectDatabase = async () => {
 
 // Handle MongoDB connection events
 mongoose.connection.on('disconnected', () => {
+  databaseConnectionPromise = undefined;
   console.warn('⚠️  MongoDB disconnected');
 });
 
 mongoose.connection.on('error', (err) => {
+  databaseConnectionPromise = undefined;
   console.error('❌ MongoDB error:', err.message);
 });
 
@@ -150,21 +194,54 @@ mongoose.connection.on('reconnected', () => {
   console.log('✅ MongoDB reconnected');
 });
 
+// Ensure database connection before DB-backed routes (runs AFTER CORS middleware)
+const ensureDatabase = async (req, res, next) => {
+  if (req.method === 'OPTIONS' || req.originalUrl.startsWith('/api/auth/config')) {
+    return next();
+  }
+
+  try {
+    await connectDatabase();
+    next();
+  } catch (error) {
+    console.error('Database connection failed:', error.message);
+    res.status(503).json({
+      success: false,
+      error: 'Database unavailable',
+      message: 'Database connection failed. Verify MONGODB_URI and database network access on the backend deployment.',
+    });
+  }
+};
+
 // ============================================================================
 // API Routes
 // ============================================================================
 
 // Health check endpoint
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (req, res) => {
+  let databaseError = null;
+  if (mongoose.connection.readyState !== 1) {
+    try {
+      await connectDatabase();
+    } catch (error) {
+      databaseError = error.message;
+    }
+  }
+
+  const isDbConnected = mongoose.connection.readyState === 1;
   const healthCheck = {
-    status: 'OK',
+    status: isDbConnected ? 'OK' : 'DEGRADED',
     message: 'Skill Enhancement API is running',
     timestamp: new Date().toISOString(),
     uptime: process.uptime(),
     environment: CONFIG.NODE_ENV,
-    database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+    database: isDbConnected ? 'connected' : 'disconnected',
+    mongoUriConfigured: Boolean(process.env.MONGODB_URI && !process.env.MONGODB_URI.includes('localhost')),
+    jwtSecretConfigured: Boolean(process.env.JWT_SECRET),
+    googleAuthConfigured: Boolean(process.env.GOOGLE_CLIENT_ID),
+    ...(databaseError ? { databaseError } : {}),
   };
-  
+
   res.json(healthCheck);
 });
 
@@ -194,12 +271,12 @@ app.get('/api', (req, res) => {
   });
 });
 
-// Mount API routes
-app.use('/api/auth', authRoutes);
-app.use('/api/skills', skillRoutes);
-app.use('/api/resources', resourceRoutes);
-app.use('/api/bookmarks', bookmarkRoutes);
-app.use('/api/admin', adminRoutes);
+// Mount API routes (after CORS + DB connection check)
+app.use('/api/auth', ensureDatabase, authRoutes);
+app.use('/api/skills', ensureDatabase, skillRoutes);
+app.use('/api/resources', ensureDatabase, resourceRoutes);
+app.use('/api/bookmarks', ensureDatabase, bookmarkRoutes);
+app.use('/api/admin', ensureDatabase, adminRoutes);
 
 // ============================================================================
 // Error Handling
@@ -324,20 +401,18 @@ const startServer = async () => {
   }
 };
 
-// Handle uncaught exceptions
-process.on('uncaughtException', (error) => {
-  console.error('❌ Uncaught Exception:', error);
-  process.exit(1);
-});
-
-// Handle unhandled promise rejections
-process.on('unhandledRejection', (reason, promise) => {
-  console.error('❌ Unhandled Rejection at:', promise, 'reason:', reason);
-  process.exit(1);
-});
-
 // Start the application when run directly. Vercel imports the app as a handler.
 if (require.main === module) {
+  process.on('uncaughtException', (error) => {
+    console.error('❌ Uncaught Exception:', error);
+    process.exit(1);
+  });
+
+  process.on('unhandledRejection', (reason, promise) => {
+    console.error('❌ Unhandled Rejection at:', promise, 'reason:', reason);
+    process.exit(1);
+  });
+
   startServer();
 }
 
